@@ -43,6 +43,12 @@ class PrefsManager(context: Context) {
             prefs.edit().putString(KEY_CLIENT_KEY, normalized).apply()
         }
 
+    var strictIvacFilter: Boolean
+        get() = prefs.getBoolean(KEY_STRICT_FILTER, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_STRICT_FILTER, value).apply()
+        }
+
     var catchNotifications: Boolean
         get() = prefs.getBoolean(KEY_CATCH_NOTIFICATIONS, true)
         set(value) {
@@ -143,6 +149,7 @@ class PrefsManager(context: Context) {
         private const val KEY_CLIENT_KEY = "client_key"
         private const val KEY_STRICT_FILTER = "strict_ivac_filter"
         private const val KEY_CATCH_NOTIFICATIONS = "catch_notifications"
+        private const val KEY_IS_LISTENING = "is_listening"
         private const val KEY_MASK_LOGS = "mask_logs"
         private const val KEY_LOGS = "recent_forward_logs"
         private const val MAX_LOG_COUNT = 5
