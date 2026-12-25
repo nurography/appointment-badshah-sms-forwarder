@@ -17,7 +17,11 @@ object OtpForwarder {
 
     private const val RETRY_DELAY_MS = 1_500L
     private const val MAX_ATTEMPTS = 2
+    private const val DEDUP_WINDOW_MS = 15_000L
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+    private val dedupLock = Any()
+    private val recentForwardedOtps = HashMap<String, Long>()
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -32,24 +36,71 @@ object OtpForwarder {
         val success: Boolean,
         val httpStatus: Int?,
         val detail: String,
-        val attempts: Int
+        val attempts: Int,
+        val skippedDuplicate: Boolean = false
     )
 
     /**
+     * Checks and registers an OTP in the short deduplication window.
+     * Prevents duplicate server pushes when both SMS and Notification listeners catch the same OTP.
+     */
+    private fun claimIfNotDuplicate(otp: String, nowMillis: Long): Boolean {
+        synchronized(dedupLock) {
+            val iterator = recentForwardedOtps.entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next()
+                if (nowMillis - entry.value > DEDUP_WINDOW_MS) {
+                    iterator.remove()
+                }
+            }
+
+            val previousTime = recentForwardedOtps[otp]
+            if (previousTime != null && (nowMillis - previousTime) <= DEDUP_WINDOW_MS) {
+                return false
+            }
+
+            recentForwardedOtps[otp] = nowMillis
+            return true
+        }
+    }
+
+    private fun releaseClaim(otp: String) {
+        synchronized(dedupLock) {
+            recentForwardedOtps.remove(otp)
+        }
+    }
+
+    /**
      * Sends the extracted OTP payload via HTTPS POST with 1 automatic retry after 1.5 seconds,
-     * and persists the outcome into PrefsManager's recent activity log.
+     * deduplicates concurrent SMS/Notification triggers, and persists the result into PrefsManager.
      */
     suspend fun forwardOtp(
         prefsManager: PrefsManager,
         otp: String,
         sender: String,
         receivedAt: Long = System.currentTimeMillis(),
-        isTest: Boolean = false
+        isTest: Boolean = false,
+        bypassDuplicateGuard: Boolean = false
     ): ForwardResult = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        if (!isTest && !bypassDuplicateGuard) {
+            val claimed = claimIfNotDuplicate(otp, now)
+            if (!claimed) {
+                return@withContext ForwardResult(
+                    success = true,
+                    httpStatus = null,
+                    detail = "Duplicate skipped",
+                    attempts = 0,
+                    skippedDuplicate = true
+                )
+            }
+        }
+
         val targetUrl = prefsManager.serverUrl.trim()
         val clientKey = prefsManager.clientKey.trim().uppercase()
 
         if (clientKey.isBlank()) {
+            if (!isTest && !bypassDuplicateGuard) releaseClaim(otp)
             val detail = "Missing Client Key"
             prefsManager.addLog(
                 ForwardLogEntry(
@@ -71,6 +122,7 @@ object OtpForwarder {
         }
 
         if (!targetUrl.startsWith("https://") && !targetUrl.startsWith("http://")) {
+            if (!isTest && !bypassDuplicateGuard) releaseClaim(otp)
             val detail = "Invalid Server URL"
             prefsManager.addLog(
                 ForwardLogEntry(
@@ -113,6 +165,10 @@ object OtpForwarder {
             if (attempt < MAX_ATTEMPTS) {
                 delay(RETRY_DELAY_MS)
             }
+        }
+
+        if (!lastResult.success && !isTest && !bypassDuplicateGuard) {
+            releaseClaim(otp)
         }
 
         val finalDetail = if (lastResult.attempts > 1) {
