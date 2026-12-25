@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Obsidian background -->
+    <path
+        android:fillColor="#0A0E17"
+        android:pathData="M0,0 H108 V108 H0 Z" />
+
+    <!-- Elevated dark slate badge with sky-blue neon border -->
+    <path
+        android:fillColor="#121826"
+        android:strokeColor="#38BDF8"
+        android:strokeWidth="2.5"
+        android:pathData="M24,14 H84 A10,10 0 0 1 94,24 V84 A10,10 0 0 1 84,94 H24 A10,10 0 0 1 14,84 V24 A10,10 0 0 1 24,14 Z" />
+
+    <!-- Neon cyan SMS bubble outline -->
+    <path
+        android:fillColor="#0E1A2B"
+        android:strokeColor="#06B6D4"
+        android:strokeWidth="3.5"
+        android:strokeLineJoin="round"
+        android:pathData="M30,32 H78 A6,6 0 0 1 84,38 V62 A6,6 0 0 1 78,68 H48 L36,78 V68 H30 A6,6 0 0 1 24,62 V38 A6,6 0 0 1 30,32 Z" />
+
+    <!-- Instant forward lightning bolt -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M57,38 L44,52 H53 L50,62 L65,48 H56 Z" />
+
+</vector>
