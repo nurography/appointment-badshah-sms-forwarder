@@ -23,6 +23,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,6 +39,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -72,6 +74,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -83,12 +86,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -99,6 +111,7 @@ import com.appointmentbadshah.smsforwarder.network.OtpForwarder
 import com.appointmentbadshah.smsforwarder.service.ForwarderService
 import com.appointmentbadshah.smsforwarder.ui.theme.AppointmentBadshahTheme
 import com.appointmentbadshah.smsforwarder.ui.theme.ObsidianPalette
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -194,15 +207,23 @@ private fun ForwarderDashboardScreen(
 ) {
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
 
     val isListening by PrefsManager.listeningFlow.collectAsState()
     val recentLogs by PrefsManager.logsFlow.collectAsState()
 
     var serverUrl by remember { mutableStateOf(prefsManager.serverUrl) }
     var clientKey by remember { mutableStateOf(prefsManager.clientKey) }
+    var isKeyHidden by remember { mutableStateOf(prefsManager.clientKey.isNotBlank()) }
     var strictFilter by remember { mutableStateOf(prefsManager.strictIvacFilter) }
     var maskOtps by remember { mutableStateOf(prefsManager.maskLogs) }
+
+    // Manual / Demo OTP states (Default = OFF)
+    var manualOtpEnabled by remember { mutableStateOf(false) }
+    var manualOtpInput by remember { mutableStateOf("") }
     var isSendingTest by remember { mutableStateOf(false) }
+
     var pendingStartAfterPermission by remember { mutableStateOf(false) }
     var permissionRefreshTick by remember { mutableIntStateOf(0) }
 
@@ -214,7 +235,24 @@ private fun ForwarderDashboardScreen(
         isBatteryOptimizationIgnored(context)
     }
 
+    fun dismissFocusAndAutoSave() {
+        val cleanedUrl = serverUrl.trim()
+        val cleanedKey = clientKey.trim().uppercase()
+        if (cleanedUrl.isNotBlank()) {
+            serverUrl = cleanedUrl
+            prefsManager.serverUrl = cleanedUrl
+        }
+        clientKey = cleanedKey
+        prefsManager.clientKey = cleanedKey
+        if (cleanedKey.isNotBlank()) {
+            isKeyHidden = true
+        }
+        focusManager.clearFocus()
+        keyboardController?.hide()
+    }
+
     fun startForwarderNow() {
+        dismissFocusAndAutoSave()
         val cleanedKey = clientKey.trim().uppercase()
         if (cleanedKey.isBlank()) {
             coroutineScope.launch {
@@ -252,6 +290,11 @@ private fun ForwarderDashboardScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .pointerInput(Unit) {
+                    detectTapGestures(onTap = {
+                        dismissFocusAndAutoSave()
+                    })
+                }
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -260,9 +303,12 @@ private fun ForwarderDashboardScreen(
 
             MasterControlCard(
                 isListening = isListening,
+                manualOtpEnabled = manualOtpEnabled,
+                manualOtpInput = manualOtpInput,
                 isSendingTest = isSendingTest,
                 onToggleListening = {
                     if (isListening) {
+                        dismissFocusAndAutoSave()
                         ForwarderService.stop(context)
                     } else {
                         if (hasSmsPermissions(context) && hasNotificationPermission(context)) {
@@ -273,31 +319,58 @@ private fun ForwarderDashboardScreen(
                         }
                     }
                 },
-                onTestForward = {
+                onManualOtpEnabledChange = { enabled ->
+                    manualOtpEnabled = enabled
+                    if (!enabled) {
+                        focusManager.clearFocus()
+                        keyboardController?.hide()
+                    }
+                },
+                onManualOtpInputChange = { updated ->
+                    manualOtpInput = updated.filter { it.isDigit() }.take(6)
+                },
+                onOtpDone = {
+                    focusManager.clearFocus()
+                    keyboardController?.hide()
+                },
+                onSendOtp = {
                     if (isSendingTest) return@MasterControlCard
+                    dismissFocusAndAutoSave()
+
                     val cleanedKey = clientKey.trim().uppercase()
                     if (cleanedKey.isBlank()) {
                         coroutineScope.launch {
-                            snackbarHostState.showSnackbar("Enter a Client Key first to run Test Forward.")
+                            snackbarHostState.showSnackbar("Enter a Client Key first.")
                         }
                         return@MasterControlCard
                     }
+
+                    val typedOtp = manualOtpInput.trim()
+                    val useCustomOtp = manualOtpEnabled && typedOtp.isNotEmpty()
+                    val otpToSend = if (useCustomOtp) typedOtp else "123456"
+                    val senderLabel = if (useCustomOtp) "MANUAL-OTP" else "IVAC-TEST"
+
                     prefsManager.serverUrl = serverUrl.trim()
                     prefsManager.clientKey = cleanedKey
                     isSendingTest = true
+
                     coroutineScope.launch {
                         val result = OtpForwarder.forwardOtp(
                             prefsManager = prefsManager,
-                            otp = "123456",
-                            sender = "IVAC-TEST",
+                            otp = otpToSend,
+                            sender = senderLabel,
                             receivedAt = System.currentTimeMillis(),
-                            isTest = true
+                            isTest = !useCustomOtp
                         )
                         isSendingTest = false
                         val feedback = if (result.success) {
-                            "Test OTP 123456 delivered (${result.detail})"
+                            if (useCustomOtp) {
+                                "Manual OTP $otpToSend sent (${result.detail})"
+                            } else {
+                                "Demo OTP 123456 sent (${result.detail})"
+                            }
                         } else {
-                            "Test Forward failed: ${result.detail}"
+                            "Send failed: ${result.detail}"
                         }
                         snackbarHostState.showSnackbar(feedback)
                     }
@@ -307,15 +380,51 @@ private fun ForwarderDashboardScreen(
             ConfigurationCard(
                 serverUrl = serverUrl,
                 clientKey = clientKey,
+                isKeyHidden = isKeyHidden,
                 strictFilter = strictFilter,
                 onServerUrlChange = { updated ->
                     serverUrl = updated
                     prefsManager.serverUrl = updated
                 },
+                onSaveUrl = {
+                    val cleanedUrl = serverUrl.trim()
+                    serverUrl = cleanedUrl
+                    prefsManager.serverUrl = cleanedUrl
+                    focusManager.clearFocus()
+                    keyboardController?.hide()
+                    coroutineScope.launch {
+                        snackbarHostState.showSnackbar("Server URL saved")
+                    }
+                },
                 onClientKeyChange = { updated ->
                     val uppercased = updated.uppercase()
                     clientKey = uppercased
                     prefsManager.clientKey = uppercased
+                },
+                onKeyFocusChanged = { focused ->
+                    if (focused) {
+                        isKeyHidden = false
+                    } else {
+                        val cleanedKey = clientKey.trim().uppercase()
+                        clientKey = cleanedKey
+                        prefsManager.clientKey = cleanedKey
+                        if (cleanedKey.isNotBlank()) {
+                            isKeyHidden = true
+                        }
+                    }
+                },
+                onSaveKey = {
+                    val cleanedKey = clientKey.trim().uppercase()
+                    clientKey = cleanedKey
+                    prefsManager.clientKey = cleanedKey
+                    if (cleanedKey.isNotBlank()) {
+                        isKeyHidden = true
+                    }
+                    focusManager.clearFocus()
+                    keyboardController?.hide()
+                    coroutineScope.launch {
+                        snackbarHostState.showSnackbar("Client Key saved")
+                    }
                 },
                 onStrictFilterChange = { enabled ->
                     strictFilter = enabled
@@ -430,9 +539,14 @@ private fun HeaderSection(isListening: Boolean) {
 @Composable
 private fun MasterControlCard(
     isListening: Boolean,
+    manualOtpEnabled: Boolean,
+    manualOtpInput: String,
     isSendingTest: Boolean,
     onToggleListening: () -> Unit,
-    onTestForward: () -> Unit
+    onManualOtpEnabledChange: (Boolean) -> Unit,
+    onManualOtpInputChange: (String) -> Unit,
+    onOtpDone: () -> Unit,
+    onSendOtp: () -> Unit
 ) {
     val activeAccent = if (isListening) ObsidianPalette.RoseNeon else ObsidianPalette.SkyNeon
     val borderBrush = Brush.horizontalGradient(
@@ -441,6 +555,38 @@ private fun MasterControlCard(
         } else {
             listOf(ObsidianPalette.SkyNeon.copy(alpha = 0.5f), ObsidianPalette.Border)
         }
+    )
+
+    val otpFocusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    // Automatically open the number pad when the manual OTP toggle is switched ON
+    LaunchedEffect(manualOtpEnabled) {
+        if (manualOtpEnabled) {
+            delay(60)
+            try {
+                otpFocusRequester.requestFocus()
+                keyboardController?.show()
+            } catch (_: Exception) {
+                // Ignore if focus node is not yet attached
+            }
+        }
+    }
+
+    val otpFieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = ObsidianPalette.SkyNeon,
+        unfocusedBorderColor = ObsidianPalette.CyanNeon.copy(alpha = 0.65f),
+        disabledBorderColor = ObsidianPalette.Border.copy(alpha = 0.55f),
+        focusedLabelColor = ObsidianPalette.SkyNeon,
+        unfocusedLabelColor = ObsidianPalette.TextSecondary,
+        disabledLabelColor = ObsidianPalette.TextMuted,
+        focusedTextColor = ObsidianPalette.TextPrimary,
+        unfocusedTextColor = ObsidianPalette.TextPrimary,
+        disabledTextColor = ObsidianPalette.TextMuted,
+        cursorColor = ObsidianPalette.SkyNeon,
+        focusedContainerColor = ObsidianPalette.SurfaceElevated,
+        unfocusedContainerColor = ObsidianPalette.SurfaceElevated,
+        disabledContainerColor = ObsidianPalette.Background.copy(alpha = 0.5f)
     )
 
     Card(
@@ -454,16 +600,7 @@ private fun MasterControlCard(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                text = if (isListening) {
-                    "Foreground listener active — incoming IVAC OTPs forward immediately."
-                } else {
-                    "Listener stopped — tap below before slot drop to start real-time forwarding."
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = ObsidianPalette.TextSecondary
-            )
-
+            // 1. Top: START / STOP LISTENING button
             Button(
                 onClick = onToggleListening,
                 modifier = Modifier
@@ -489,12 +626,81 @@ private fun MasterControlCard(
                 )
             }
 
+            // 2. Middle: Manual OTP box + ON/OFF toggle (default OFF)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = manualOtpInput,
+                    onValueChange = onManualOtpInputChange,
+                    enabled = manualOtpEnabled,
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(otpFocusRequester),
+                    label = {
+                        Text(
+                            text = if (manualOtpEnabled) "Manual OTP" else "Manual OTP (OFF)",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    placeholder = {
+                        Text(
+                            text = if (manualOtpEnabled) "Enter digits" else "Demo: 123456",
+                            color = ObsidianPalette.TextMuted
+                        )
+                    },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp,
+                        letterSpacing = 2.sp
+                    ),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Number,
+                        imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = { onOtpDone() }
+                    ),
+                    colors = otpFieldColors,
+                    shape = RoundedCornerShape(10.dp)
+                )
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(top = 6.dp)
+                ) {
+                    Switch(
+                        checked = manualOtpEnabled,
+                        onCheckedChange = onManualOtpEnabledChange,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color(0xFF041019),
+                            checkedTrackColor = ObsidianPalette.SkyNeon,
+                            uncheckedThumbColor = ObsidianPalette.TextSecondary,
+                            uncheckedTrackColor = ObsidianPalette.SurfaceElevated,
+                            uncheckedBorderColor = ObsidianPalette.Border
+                        )
+                    )
+                    Text(
+                        text = if (manualOtpEnabled) "ON" else "OFF",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (manualOtpEnabled) ObsidianPalette.SkyNeon else ObsidianPalette.TextMuted
+                    )
+                }
+            }
+
+            // 3. Bottom: Send / Demo OTP button
             OutlinedButton(
-                onClick = onTestForward,
+                onClick = onSendOtp,
                 enabled = !isSendingTest,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(46.dp),
+                    .height(48.dp),
                 shape = RoundedCornerShape(12.dp),
                 border = BorderStroke(1.dp, ObsidianPalette.CyanNeon.copy(alpha = 0.65f)),
                 colors = ButtonDefaults.outlinedButtonColors(
@@ -508,7 +714,11 @@ private fun MasterControlCard(
                         color = ObsidianPalette.CyanNeon
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(text = "Sending Test OTP…", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = "Sending OTP...",
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
                 } else {
                     Icon(
                         imageVector = Icons.Rounded.Send,
@@ -517,8 +727,11 @@ private fun MasterControlCard(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Test Forward (Dummy OTP: 123456)",
-                        fontWeight = FontWeight.SemiBold
+                        text = "Send / Demo OTP",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -530,9 +743,13 @@ private fun MasterControlCard(
 private fun ConfigurationCard(
     serverUrl: String,
     clientKey: String,
+    isKeyHidden: Boolean,
     strictFilter: Boolean,
     onServerUrlChange: (String) -> Unit,
+    onSaveUrl: () -> Unit,
     onClientKeyChange: (String) -> Unit,
+    onKeyFocusChanged: (Boolean) -> Unit,
+    onSaveKey: () -> Unit,
     onStrictFilterChange: (Boolean) -> Unit
 ) {
     val fieldColors = OutlinedTextFieldDefaults.colors(
@@ -564,36 +781,79 @@ private fun ConfigurationCard(
                 color = ObsidianPalette.TextPrimary
             )
 
-            OutlinedTextField(
-                value = serverUrl,
-                onValueChange = onServerUrlChange,
+            // Server API URL + Compact Save button
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("Server API URL") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                colors = fieldColors,
-                shape = RoundedCornerShape(10.dp)
-            )
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = serverUrl,
+                    onValueChange = onServerUrlChange,
+                    modifier = Modifier.weight(1f),
+                    label = { Text("Server API URL") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = { onSaveUrl() }
+                    ),
+                    colors = fieldColors,
+                    shape = RoundedCornerShape(10.dp)
+                )
 
-            OutlinedTextField(
-                value = clientKey,
-                onValueChange = onClientKeyChange,
+                CompactSaveButton(
+                    onClick = onSaveUrl,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+            }
+
+            // Client Key (hides with ***** when saved/unfocused, reveals on click) + Compact Save button
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("Client Key (e.g., BD26-9K4M)") },
-                placeholder = {
-                    Text(
-                        text = "BD26-9K4M",
-                        color = ObsidianPalette.TextMuted
-                    )
-                },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.Characters,
-                    keyboardType = KeyboardType.Ascii
-                ),
-                colors = fieldColors,
-                shape = RoundedCornerShape(10.dp)
-            )
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = clientKey,
+                    onValueChange = onClientKeyChange,
+                    modifier = Modifier
+                        .weight(1f)
+                        .onFocusChanged { focusState ->
+                            onKeyFocusChanged(focusState.isFocused)
+                        },
+                    label = { Text("Client Key (e.g., BD26-9K4M)") },
+                    placeholder = {
+                        Text(
+                            text = "BD26-9K4M",
+                            color = ObsidianPalette.TextMuted
+                        )
+                    },
+                    singleLine = true,
+                    visualTransformation = if (isKeyHidden && clientKey.isNotBlank()) {
+                        PasswordVisualTransformation('*')
+                    } else {
+                        VisualTransformation.None
+                    },
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Characters,
+                        keyboardType = KeyboardType.Ascii,
+                        imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = { onSaveKey() }
+                    ),
+                    colors = fieldColors,
+                    shape = RoundedCornerShape(10.dp)
+                )
+
+                CompactSaveButton(
+                    onClick = onSaveKey,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+            }
 
             HorizontalDivider(color = ObsidianPalette.Border.copy(alpha = 0.7f))
 
@@ -628,6 +888,30 @@ private fun ConfigurationCard(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun CompactSaveButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Button(
+        onClick = onClick,
+        modifier = modifier.height(52.dp),
+        shape = RoundedCornerShape(10.dp),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = ObsidianPalette.SkyNeon.copy(alpha = 0.16f),
+            contentColor = ObsidianPalette.SkyNeon
+        ),
+        border = BorderStroke(1.dp, ObsidianPalette.SkyNeon.copy(alpha = 0.55f))
+    ) {
+        Text(
+            text = "Save",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold
+        )
     }
 }
 
@@ -830,7 +1114,7 @@ private fun RecentLogsCard(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "No forwarded OTPs yet. Tap Test Forward or wait for an IVAC SMS.",
+                        text = "No forwarded OTPs yet. Tap Send / Demo OTP or wait for an IVAC SMS.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = ObsidianPalette.TextMuted
                     )
@@ -886,7 +1170,7 @@ private fun LogEntryRow(
                         color = ObsidianPalette.CyanNeon.copy(alpha = 0.16f)
                     ) {
                         Text(
-                            text = "TEST",
+                            text = "DEMO",
                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
                             style = MaterialTheme.typography.labelSmall,
                             color = ObsidianPalette.CyanNeon
@@ -895,7 +1179,7 @@ private fun LogEntryRow(
                 }
             }
             Text(
-                text = "${entry.sender} •$formattedTime",
+                text = "${entry.sender} • $formattedTime",
                 style = MaterialTheme.typography.labelMedium,
                 color = ObsidianPalette.TextSecondary,
                 maxLines = 1,
