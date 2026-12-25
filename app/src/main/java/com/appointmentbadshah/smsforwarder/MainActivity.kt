@@ -2,7 +2,6 @@ package com.appointmentbadshah.smsforwarder
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -49,7 +48,6 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Send
@@ -111,7 +109,6 @@ import com.appointmentbadshah.smsforwarder.data.ForwardLogEntry
 import com.appointmentbadshah.smsforwarder.data.PrefsManager
 import com.appointmentbadshah.smsforwarder.network.OtpForwarder
 import com.appointmentbadshah.smsforwarder.service.ForwarderService
-import com.appointmentbadshah.smsforwarder.service.OtpNotificationListener
 import com.appointmentbadshah.smsforwarder.ui.theme.AppointmentBadshahTheme
 import com.appointmentbadshah.smsforwarder.ui.theme.ObsidianPalette
 import kotlinx.coroutines.delay
@@ -135,8 +132,7 @@ class MainActivity : ComponentActivity() {
                     context = this,
                     prefsManager = prefsManager,
                     resumeTick = resumeSignal.intValue,
-                    onOpenBatterySettings = { requestIgnoreBatteryOptimizations() },
-                    onOpenNotificationAccessSettings = { openNotificationAccessSettings() }
+                    onOpenBatterySettings = { requestIgnoreBatteryOptimizations() }
                 )
             }
         }
@@ -160,19 +156,6 @@ class MainActivity : ComponentActivity() {
                 startActivity(fallbackIntent)
             } catch (_: Exception) {
                 // Device does not expose battery optimization settings screen
-            }
-        }
-    }
-
-    private fun openNotificationAccessSettings() {
-        val directIntent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
-        try {
-            startActivity(directIntent)
-        } catch (_: Exception) {
-            try {
-                startActivity(Intent(Settings.ACTION_SETTINGS))
-            } catch (_: Exception) {
-                // Device does not expose notification listener settings screen
             }
         }
     }
@@ -209,18 +192,6 @@ private fun hasNotificationPermission(context: Context): Boolean {
     ) == PackageManager.PERMISSION_GRANTED
 }
 
-private fun isNotificationListenerEnabled(context: Context): Boolean {
-    val flat = Settings.Secure.getString(
-        context.contentResolver,
-        "enabled_notification_listeners"
-    ) ?: return false
-    val expected = ComponentName(context, OtpNotificationListener::class.java).flattenToString()
-    return flat.split(':').any { entry ->
-        entry.equals(expected, ignoreCase = true) ||
-            entry.contains(context.packageName, ignoreCase = true)
-    }
-}
-
 private fun isBatteryOptimizationIgnored(context: Context): Boolean {
     val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         ?: return false
@@ -232,8 +203,7 @@ private fun ForwarderDashboardScreen(
     context: Context,
     prefsManager: PrefsManager,
     resumeTick: Int,
-    onOpenBatterySettings: () -> Unit,
-    onOpenNotificationAccessSettings: () -> Unit
+    onOpenBatterySettings: () -> Unit
 ) {
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -247,7 +217,6 @@ private fun ForwarderDashboardScreen(
     var clientKey by remember { mutableStateOf(prefsManager.clientKey) }
     var isKeyHidden by remember { mutableStateOf(prefsManager.clientKey.isNotBlank()) }
     var strictFilter by remember { mutableStateOf(prefsManager.strictIvacFilter) }
-    var catchNotifications by remember { mutableStateOf(prefsManager.catchNotifications) }
     var maskOtps by remember { mutableStateOf(prefsManager.maskLogs) }
 
     // Manual / Demo OTP states (Default = OFF)
@@ -261,9 +230,6 @@ private fun ForwarderDashboardScreen(
     val smsGranted = remember(resumeTick, permissionRefreshTick) { hasSmsPermissions(context) }
     val notificationsGranted = remember(resumeTick, permissionRefreshTick) {
         hasNotificationPermission(context)
-    }
-    val notifAccessGranted = remember(resumeTick, permissionRefreshTick) {
-        isNotificationListenerEnabled(context)
     }
     val batteryIgnored = remember(resumeTick, permissionRefreshTick) {
         isBatteryOptimizationIgnored(context)
@@ -297,7 +263,6 @@ private fun ForwarderDashboardScreen(
         prefsManager.serverUrl = serverUrl.trim()
         prefsManager.clientKey = cleanedKey
         prefsManager.strictIvacFilter = strictFilter
-        prefsManager.catchNotifications = catchNotifications
         ForwarderService.start(context)
     }
 
@@ -418,7 +383,6 @@ private fun ForwarderDashboardScreen(
                 clientKey = clientKey,
                 isKeyHidden = isKeyHidden,
                 strictFilter = strictFilter,
-                catchNotifications = catchNotifications,
                 onServerUrlChange = { updated ->
                     serverUrl = updated
                     prefsManager.serverUrl = updated
@@ -469,28 +433,17 @@ private fun ForwarderDashboardScreen(
                     if (isListening) {
                         ForwarderService.start(context)
                     }
-                },
-                onCatchNotificationsChange = { enabled ->
-                    catchNotifications = enabled
-                    prefsManager.catchNotifications = enabled
-                    if (enabled && !isNotificationListenerEnabled(context)) {
-                        coroutineScope.launch {
-                            snackbarHostState.showSnackbar("Enable Notification Access below for WhatsApp / Mail OTPs.")
-                        }
-                    }
                 }
             )
 
             SystemReadinessCard(
                 smsGranted = smsGranted,
                 notificationsGranted = notificationsGranted,
-                notifAccessGranted = notifAccessGranted,
                 batteryIgnored = batteryIgnored,
                 onRequestPermissions = {
                     pendingStartAfterPermission = false
                     permissionLauncher.launch(requiredRuntimePermissions())
                 },
-                onOpenNotificationAccessSettings = onOpenNotificationAccessSettings,
                 onOpenBatterySettings = onOpenBatterySettings
             )
 
@@ -550,7 +503,7 @@ private fun HeaderSection(isListening: Boolean) {
                 )
             }
             Text(
-                text = "IVAC SMS & Notification OTP Forwarder",
+                text = "IVAC SMS OTP Forwarder",
                 style = MaterialTheme.typography.labelMedium,
                 color = ObsidianPalette.CyanNeon
             )
@@ -793,14 +746,12 @@ private fun ConfigurationCard(
     clientKey: String,
     isKeyHidden: Boolean,
     strictFilter: Boolean,
-    catchNotifications: Boolean,
     onServerUrlChange: (String) -> Unit,
     onSaveUrl: () -> Unit,
     onClientKeyChange: (String) -> Unit,
     onKeyFocusChanged: (Boolean) -> Unit,
     onSaveKey: () -> Unit,
-    onStrictFilterChange: (Boolean) -> Unit,
-    onCatchNotificationsChange: (Boolean) -> Unit
+    onStrictFilterChange: (Boolean) -> Unit
 ) {
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = ObsidianPalette.SkyNeon,
@@ -920,7 +871,7 @@ private fun ConfigurationCard(
                         color = ObsidianPalette.TextPrimary
                     )
                     Text(
-                        text = "ON: Only IVAC / Indian Visa / Webfile messages. OFF: Also catches plain OTPs without keywords.",
+                        text = "ON: Only IVAC / Indian Visa / Webfile SMS. OFF: Also catches plain OTPs without keywords.",
                         style = MaterialTheme.typography.labelMedium,
                         color = ObsidianPalette.TextSecondary
                     )
@@ -932,40 +883,6 @@ private fun ConfigurationCard(
                     colors = SwitchDefaults.colors(
                         checkedThumbColor = Color(0xFF041019),
                         checkedTrackColor = ObsidianPalette.SkyNeon,
-                        uncheckedThumbColor = ObsidianPalette.TextSecondary,
-                        uncheckedTrackColor = ObsidianPalette.SurfaceElevated,
-                        uncheckedBorderColor = ObsidianPalette.Border
-                    )
-                )
-            }
-
-            HorizontalDivider(color = ObsidianPalette.Border.copy(alpha = 0.5f))
-
-            // Notification Catcher switch (WhatsApp / Mail / All Messaging Apps)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                    Text(
-                        text = "Catch Notifications (WhatsApp / Mail)",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = ObsidianPalette.TextPrimary
-                    )
-                    Text(
-                        text = "Also read OTPs from WhatsApp, Gmail/Mail, and messaging notifications (SMS still stays top priority).",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = ObsidianPalette.TextSecondary
-                    )
-                }
-
-                Switch(
-                    checked = catchNotifications,
-                    onCheckedChange = onCatchNotificationsChange,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color(0xFF041019),
-                        checkedTrackColor = ObsidianPalette.CyanNeon,
                         uncheckedThumbColor = ObsidianPalette.TextSecondary,
                         uncheckedTrackColor = ObsidianPalette.SurfaceElevated,
                         uncheckedBorderColor = ObsidianPalette.Border
@@ -1004,10 +921,8 @@ private fun CompactSaveButton(
 private fun SystemReadinessCard(
     smsGranted: Boolean,
     notificationsGranted: Boolean,
-    notifAccessGranted: Boolean,
     batteryIgnored: Boolean,
     onRequestPermissions: () -> Unit,
-    onOpenNotificationAccessSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit
 ) {
     val allRuntimeReady = smsGranted && notificationsGranted
@@ -1029,7 +944,6 @@ private fun SystemReadinessCard(
                 color = ObsidianPalette.TextPrimary
             )
 
-            // 2x2 grid so every status label stays readable without truncation
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1042,22 +956,6 @@ private fun SystemReadinessCard(
                 StatusChip(
                     label = if (notificationsGranted) "Notify Ready" else "Notify Needed",
                     ok = notificationsGranted,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                StatusChip(
-                    label = if (notifAccessGranted) "Notif Access OK" else "Notif Access Off",
-                    ok = notifAccessGranted,
-                    modifier = Modifier.weight(1f)
-                )
-                StatusChip(
-                    label = if (batteryIgnored) "Unrestricted" else "Battery Opt",
-                    ok = batteryIgnored,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -1078,36 +976,6 @@ private fun SystemReadinessCard(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Grant SMS & Notification Permissions")
                 }
-            }
-
-            OutlinedButton(
-                onClick = onOpenNotificationAccessSettings,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(
-                    1.dp,
-                    if (notifAccessGranted) ObsidianPalette.EmeraldNeon.copy(alpha = 0.5f)
-                    else ObsidianPalette.CyanNeon.copy(alpha = 0.8f)
-                ),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    contentColor = if (notifAccessGranted) ObsidianPalette.EmeraldNeon else ObsidianPalette.CyanNeon
-                )
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.NotificationsActive,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = if (notifAccessGranted) {
-                        "Notification Access Enabled"
-                    } else {
-                        "Enable Notification Access (WhatsApp / Mail)"
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
 
             OutlinedButton(
@@ -1243,7 +1111,7 @@ private fun RecentLogsCard(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "No forwarded OTPs yet. Tap Send / Demo OTP or wait for an IVAC message.",
+                        text = "No forwarded OTPs yet. Tap Send / Demo OTP or wait for an IVAC SMS.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = ObsidianPalette.TextMuted
                     )
