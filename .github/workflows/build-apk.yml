@@ -4,12 +4,10 @@ on:
   push:
     branches:
       - main
-      - master
-  pull_request:
-    branches:
-      - main
-      - master
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -24,12 +22,15 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: '17'
 
-      - name: Set up Gradle
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.9"
+          gradle-version: '8.9'
 
       - name: Run unit tests (OtpParserTest)
         run: gradle testDebugUnitTest --stacktrace
@@ -53,3 +54,25 @@ jobs:
           name: appointment-badshah-sms-forwarder-release
           path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error
+
+      - name: Publish Release APK to GitHub Releases
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v1.0.${{ github.run_number }}"
+          APK_FILE=$(find app/build/outputs/apk/release -maxdepth 1 -name "*.apk" | head -n 1)
+          if [ -z "$APK_FILE" ]; then
+            echo "Release APK not found!"
+            exit 1
+          fi
+          cp "$APK_FILE" app-release.apk
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" app-release.apk --clobber
+          else
+            gh release create "$TAG" app-release.apk \
+              --target "${{ github.sha }}" \
+              --title "Appointment Badshah SMS Forwarder $TAG" \
+              --generate-notes \
+              --latest
+          fi
